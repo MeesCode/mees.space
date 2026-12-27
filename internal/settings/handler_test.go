@@ -47,8 +47,8 @@ func TestGetEmpty(t *testing.T) {
 	var resp SettingsResponse
 	json.NewDecoder(rr.Body).Decode(&resp)
 
-	if resp.AIModel != "claude-sonnet-4-6" {
-		t.Errorf("default model = %q, want claude-sonnet-4-6", resp.AIModel)
+	if resp.AIModel != "google/gemini-3.8-flash" {
+		t.Errorf("default model = %q, want google/gemini-3.8-flash", resp.AIModel)
 	}
 	if resp.AIAPIKey != "" {
 		t.Errorf("api key should be empty, got %q", resp.AIAPIKey)

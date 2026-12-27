@@ -82,11 +82,15 @@ func contentSnippet(content string) string {
 	return cut
 }
 
-const descriptionModel = "claude-haiku-4-5"
+const descriptionModel = "google/gemini-3.8-flash"
+
+const aiChatCompletionsURL = "https://openrouter.ai/api/v1/chat/completions"
 
 const DefaultDescriptionPrompt = "Write a meta description for a webpage. Output a single sentence, 130-160 characters, no quotes, no trailing punctuation other than a period. Describe what the reader will learn or get from the page, not meta-commentary about the page itself."
 
-// ClaudeRequest is the minimal subset of Anthropic's /v1/messages body we use.
+// ClaudeRequest is the provider-neutral request we send (name kept for
+// compatibility with existing callers/tests; it is served via OpenRouter's
+// OpenAI-compatible chat-completions API).
 type ClaudeRequest struct {
 	Model       string      `json:"model"`
 	MaxTokens   int         `json:"max_tokens"`
@@ -105,23 +109,45 @@ type ClaudeClient interface {
 	CreateMessage(ctx context.Context, apiKey string, req ClaudeRequest) (string, error)
 }
 
-// httpClaudeClient is the production implementation.
+// httpClaudeClient is the production implementation (OpenRouter chat completions).
 type httpClaudeClient struct {
 	http *http.Client
 }
 
 func (c *httpClaudeClient) CreateMessage(ctx context.Context, apiKey string, req ClaudeRequest) (string, error) {
-	body, err := json.Marshal(req)
+	type chatMsg struct {
+		Role    string `json:"role"`
+		Content string `json:"content"`
+	}
+	msgs := make([]chatMsg, 0, len(req.Messages)+1)
+	if req.System != "" {
+		msgs = append(msgs, chatMsg{Role: "system", Content: req.System})
+	}
+	for _, m := range req.Messages {
+		msgs = append(msgs, chatMsg{Role: m.Role, Content: m.Content})
+	}
+	body, err := json.Marshal(struct {
+		Model       string    `json:"model"`
+		Messages    []chatMsg `json:"messages"`
+		MaxTokens   int       `json:"max_tokens,omitempty"`
+		Temperature float64   `json:"temperature,omitempty"`
+	}{
+		Model:       req.Model,
+		Messages:    msgs,
+		MaxTokens:   req.MaxTokens,
+		Temperature: req.Temperature,
+	})
 	if err != nil {
 		return "", err
 	}
-	hr, err := http.NewRequestWithContext(ctx, "POST", "https://api.anthropic.com/v1/messages", bytes.NewReader(body))
+	hr, err := http.NewRequestWithContext(ctx, "POST", aiChatCompletionsURL, bytes.NewReader(body))
 	if err != nil {
 		return "", err
 	}
 	hr.Header.Set("Content-Type", "application/json")
-	hr.Header.Set("x-api-key", apiKey)
-	hr.Header.Set("anthropic-version", "2023-06-01")
+	hr.Header.Set("Authorization", "Bearer "+apiKey)
+	hr.Header.Set("HTTP-Referer", "https://mees.space")
+	hr.Header.Set("X-Title", "mees.space")
 
 	resp, err := c.http.Do(hr)
 	if err != nil {
@@ -133,21 +159,20 @@ func (c *httpClaudeClient) CreateMessage(ctx context.Context, apiKey string, req
 		return "", err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("anthropic API %d: %s", resp.StatusCode, string(data))
+		return "", fmt.Errorf("openrouter API %d: %s", resp.StatusCode, string(data))
 	}
 	var parsed struct {
-		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"content"`
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
 	}
 	if err := json.Unmarshal(data, &parsed); err != nil {
 		return "", err
 	}
-	for _, c := range parsed.Content {
-		if c.Type == "text" && c.Text != "" {
-			return c.Text, nil
-		}
+	if len(parsed.Choices) > 0 && parsed.Choices[0].Message.Content != "" {
+		return parsed.Choices[0].Message.Content, nil
 	}
 	return "", fmt.Errorf("no text content in response")
 }

@@ -11,6 +11,11 @@ import (
 	"time"
 )
 
+const (
+	aiAPIURL       = "https://openrouter.ai/api/v1/chat/completions"
+	defaultAIModel = "google/gemini-3.8-flash"
+)
+
 type Handler struct {
 	db *sql.DB
 }
@@ -31,35 +36,29 @@ type PromptRequest struct {
 	History []ChatMessage `json:"history"`
 }
 
-// Anthropic API types
-type anthropicContent struct {
-	Type      string `json:"type"`
-	Text      string `json:"text,omitempty"`
-	ID        string `json:"id,omitempty"`
-	Name      string `json:"name,omitempty"`
-	Input     any    `json:"input,omitempty"`
-	ToolUseID string `json:"tool_use_id,omitempty"`
-	Content   string `json:"content,omitempty"`
-}
-
-type anthropicMessage struct {
+// OpenAI-compatible chat-completions API types (served by OpenRouter).
+type chatMessage struct {
 	Role    string `json:"role"`
-	Content any    `json:"content"` // string or []anthropicContent
+	Content string `json:"content"`
 }
 
-type anthropicTool struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	InputSchema any    `json:"input_schema"`
+type chatToolFunction struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	Parameters  json.RawMessage `json:"parameters"`
 }
 
-type anthropicRequest struct {
-	Model     string             `json:"model"`
-	MaxTokens int                `json:"max_tokens"`
-	Stream    bool               `json:"stream"`
-	System    string             `json:"system,omitempty"`
-	Messages  []anthropicMessage `json:"messages"`
-	Tools     []anthropicTool    `json:"tools,omitempty"`
+type chatTool struct {
+	Type     string           `json:"type"`
+	Function chatToolFunction `json:"function"`
+}
+
+type chatRequest struct {
+	Model     string        `json:"model"`
+	Messages  []chatMessage `json:"messages"`
+	Tools     []chatTool    `json:"tools,omitempty"`
+	Stream    bool          `json:"stream"`
+	MaxTokens int           `json:"max_tokens,omitempty"`
 }
 
 // SSE event types sent to frontend
@@ -70,19 +69,22 @@ type sseEvent struct {
 	Error   string `json:"error,omitempty"`
 }
 
-var updateContentTool = anthropicTool{
-	Name:        "update_content",
-	Description: "Replace the current page content with new markdown. Use this tool when you need to create, edit, or rewrite the markdown content. Your text response (outside this tool) is shown as a chat message to the user — use it to explain what you did or answer questions.",
-	InputSchema: json.RawMessage(`{
-		"type": "object",
-		"properties": {
-			"markdown": {
-				"type": "string",
-				"description": "The complete new markdown content for the page"
-			}
-		},
-		"required": ["markdown"]
-	}`),
+var updateContentTool = chatTool{
+	Type: "function",
+	Function: chatToolFunction{
+		Name:        "update_content",
+		Description: "Replace the current page content with new markdown. Use this tool when you need to create, edit, or rewrite the markdown content. Your text response (outside this tool) is shown as a chat message to the user — use it to explain what you did or answer questions.",
+		Parameters: json.RawMessage(`{
+			"type": "object",
+			"properties": {
+				"markdown": {
+					"type": "string",
+					"description": "The complete new markdown content for the page"
+				}
+			},
+			"required": ["markdown"]
+		}`),
+	},
 }
 
 func (h *Handler) Complete(w http.ResponseWriter, r *http.Request) {
@@ -120,7 +122,7 @@ func (h *Handler) Complete(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if model == "" {
-		model = "claude-sonnet-4-6"
+		model = defaultAIModel
 	}
 
 	if apiKey == "" {
@@ -142,8 +144,8 @@ func (h *Handler) Complete(w http.ResponseWriter, r *http.Request) {
 		"The user may have reverted your changes — always trust the current content provided with the latest message as the actual state, not your memory of past edits. " +
 		"Only the last user message is the active instruction. Earlier messages are context only."
 
-	// Build messages from history + current prompt
-	var messages []anthropicMessage
+	// Build messages from system prompt, history + current prompt
+	messages := []chatMessage{{Role: "system", Content: fullSystemPrompt}}
 	for _, msg := range req.History {
 		text := msg.Text
 		if msg.ContentEdit {
@@ -152,7 +154,7 @@ func (h *Handler) Complete(w http.ResponseWriter, r *http.Request) {
 		if text == "" {
 			continue
 		}
-		messages = append(messages, anthropicMessage{Role: msg.Role, Content: text})
+		messages = append(messages, chatMessage{Role: msg.Role, Content: text})
 	}
 
 	// Build the current user message
@@ -160,16 +162,15 @@ func (h *Handler) Complete(w http.ResponseWriter, r *http.Request) {
 	if req.Content != "" {
 		userMessage = fmt.Sprintf("Here is the current markdown content:\n\n---\n%s\n---\n\nInstruction: %s", req.Content, req.Prompt)
 	}
-	messages = append(messages, anthropicMessage{Role: "user", Content: userMessage})
+	messages = append(messages, chatMessage{Role: "user", Content: userMessage})
 
-	// Call Anthropic API with streaming and tool use
-	apiReq := anthropicRequest{
+	// Call the chat-completions API with streaming and tool use
+	apiReq := chatRequest{
 		Model:     model,
-		MaxTokens: 4096,
-		Stream:    true,
-		System:    fullSystemPrompt,
 		Messages:  messages,
-		Tools:     []anthropicTool{updateContentTool},
+		Tools:     []chatTool{updateContentTool},
+		Stream:    true,
+		MaxTokens: 4096,
 	}
 
 	body, err := json.Marshal(apiReq)
@@ -178,15 +179,16 @@ func (h *Handler) Complete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	httpReq, err := http.NewRequest("POST", "https://api.anthropic.com/v1/messages", bytes.NewReader(body))
+	httpReq, err := http.NewRequest("POST", aiAPIURL, bytes.NewReader(body))
 	if err != nil {
 		writeSSEError(w, "failed to create request")
 		return
 	}
 
 	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("x-api-key", apiKey)
-	httpReq.Header.Set("anthropic-version", "2023-06-01")
+	httpReq.Header.Set("Authorization", "Bearer "+apiKey)
+	httpReq.Header.Set("HTTP-Referer", "https://mees.space")
+	httpReq.Header.Set("X-Title", "mees.space")
 
 	client := &http.Client{Timeout: 300 * time.Second}
 	resp, err := client.Do(httpReq)
@@ -196,7 +198,7 @@ func (h *Handler) Complete(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 
-	// If Anthropic returned an error status, read full body and report
+	// If the API returned an error status, read full body and report
 	if resp.StatusCode != http.StatusOK {
 		var buf bytes.Buffer
 		buf.ReadFrom(resp.Body)
@@ -224,12 +226,12 @@ func (h *Handler) Complete(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 
-	// Parse Anthropic SSE stream, tracking content block types
+	// Parse the OpenAI-compatible SSE stream
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), 512*1024)
 
-	var currentBlockType string // "text" or "tool_use"
-	var toolInputJSON string    // accumulated JSON for tool_use input
+	var toolArgs strings.Builder // accumulated JSON arguments for update_content
+	var toolStarted bool         // content_start already sent?
 
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -244,74 +246,66 @@ func (h *Handler) Complete(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 
-		var event struct {
-			Type         string `json:"type"`
-			Index        int    `json:"index"`
-			ContentBlock *struct {
-				Type string `json:"type"`
-				Name string `json:"name,omitempty"`
-			} `json:"content_block,omitempty"`
-			Delta *struct {
-				Type        string `json:"type"`
-				Text        string `json:"text,omitempty"`
-				PartialJSON string `json:"partial_json,omitempty"`
-			} `json:"delta,omitempty"`
+		var chunk struct {
+			Choices []struct {
+				Delta struct {
+					Content   string `json:"content"`
+					ToolCalls []struct {
+						Index    int    `json:"index"`
+						ID       string `json:"id"`
+						Type     string `json:"type"`
+						Function struct {
+							Name      string `json:"name"`
+							Arguments string `json:"arguments"`
+						} `json:"function"`
+					} `json:"tool_calls"`
+				} `json:"delta"`
+				FinishReason string `json:"finish_reason"`
+			} `json:"choices"`
 		}
 
-		if err := json.Unmarshal([]byte(data), &event); err != nil {
+		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			continue
 		}
 
-		switch event.Type {
-		case "content_block_start":
-			if event.ContentBlock != nil {
-				currentBlockType = event.ContentBlock.Type
-				if currentBlockType == "tool_use" {
-					toolInputJSON = ""
+		for _, ch := range chunk.Choices {
+			if ch.Delta.Content != "" {
+				// Stream text response as chat
+				evt := sseEvent{Type: "text", Text: ch.Delta.Content}
+				sseData, _ := json.Marshal(evt)
+				fmt.Fprintf(w, "data: %s\n\n", sseData)
+				flusher.Flush()
+			}
+
+			for _, tc := range ch.Delta.ToolCalls {
+				if tc.Function.Name != "" && !toolStarted {
+					toolStarted = true
 					// Notify frontend that content generation is starting
 					evt := sseEvent{Type: "content_start"}
 					sseData, _ := json.Marshal(evt)
 					fmt.Fprintf(w, "data: %s\n\n", sseData)
 					flusher.Flush()
 				}
-			}
-
-		case "content_block_delta":
-			if event.Delta == nil {
-				continue
-			}
-			if event.Delta.Type == "text_delta" && currentBlockType == "text" {
-				// Stream text response as chat
-				evt := sseEvent{Type: "text", Text: event.Delta.Text}
-				sseData, _ := json.Marshal(evt)
-				fmt.Fprintf(w, "data: %s\n\n", sseData)
-				flusher.Flush()
-			} else if event.Delta.Type == "input_json_delta" && currentBlockType == "tool_use" {
-				// Accumulate tool input JSON
-				toolInputJSON += event.Delta.PartialJSON
-			}
-
-		case "content_block_stop":
-			if currentBlockType == "tool_use" && toolInputJSON != "" {
-				// Send final complete content
-				var toolInput struct {
-					Markdown string `json:"markdown"`
-				}
-				if json.Unmarshal([]byte(toolInputJSON), &toolInput) == nil && toolInput.Markdown != "" {
-					evt := sseEvent{Type: "content", Content: toolInput.Markdown}
-					sseData, _ := json.Marshal(evt)
-					fmt.Fprintf(w, "data: %s\n\n", sseData)
-					flusher.Flush()
+				if tc.Function.Arguments != "" {
+					toolArgs.WriteString(tc.Function.Arguments)
 				}
 			}
-			currentBlockType = ""
-
-		case "message_stop":
-			goto done
 		}
 	}
 
-done:
+	// Send the final complete content once the tool arguments are fully streamed
+	if toolArgs.Len() > 0 {
+		var toolInput struct {
+			Markdown string `json:"markdown"`
+		}
+		if json.Unmarshal([]byte(toolArgs.String()), &toolInput) == nil && toolInput.Markdown != "" {
+			evt := sseEvent{Type: "content", Content: toolInput.Markdown}
+			sseData, _ := json.Marshal(evt)
+			fmt.Fprintf(w, "data: %s\n\n", sseData)
+			flusher.Flush()
+		}
+	}
+
 	fmt.Fprintf(w, "data: [DONE]\n\n")
 	flusher.Flush()
 }

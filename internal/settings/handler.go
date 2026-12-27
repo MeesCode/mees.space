@@ -59,7 +59,7 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if resp.AIModel == "" {
-		resp.AIModel = "claude-sonnet-4-6"
+		resp.AIModel = "google/gemini-3.8-flash"
 	}
 
 	resp.AIDescriptionPromptDefault = pages.DefaultDescriptionPrompt

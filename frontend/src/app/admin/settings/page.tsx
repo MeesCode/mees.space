@@ -9,7 +9,7 @@ export default function SettingsPage() {
   const [descriptionPrompt, setDescriptionPrompt] = useState("");
   const [descriptionPromptDefault, setDescriptionPromptDefault] = useState("");
   const [apiKey, setApiKey] = useState("");
-  const [model, setModel] = useState("claude-sonnet-4-6");
+  const [model, setModel] = useState("google/gemini-3.8-flash");
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
 
@@ -20,7 +20,7 @@ export default function SettingsPage() {
         setSystemPrompt(data.ai_system_prompt || "");
         setDescriptionPrompt(data.ai_description_prompt || "");
         setDescriptionPromptDefault(data.ai_description_prompt_default || "");
-        setModel(data.ai_model || "claude-sonnet-4-6");
+        setModel(data.ai_model || "google/gemini-3.8-flash");
         setApiKey("");
       });
   }, []);
@@ -227,9 +227,9 @@ export default function SettingsPage() {
                 appearance: "auto" as const,
               }}
             >
-              <option value="claude-haiku-4-5">Claude 4.5 Haiku (fast, cheap)</option>
-              <option value="claude-sonnet-4-6">Claude 4.6 Sonnet (balanced)</option>
-              <option value="claude-opus-4-7">Claude 4.7 Opus (smartest)</option>
+              <option value="google/gemini-3.8-flash">Gemini 3.8 Flash (default)</option>
+              <option value="google/gemini-3.5-flash">Gemini 3.5 Flash</option>
+              <option value="google/gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite (cheapest)</option>
             </select>
           </div>
 
@@ -244,13 +244,13 @@ export default function SettingsPage() {
                 letterSpacing: "0.05em",
               }}
             >
-              Anthropic API Key
+              OpenRouter API Key
             </label>
             <input
               type="password"
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
-              placeholder="sk-ant-••••••••"
+              placeholder="sk-or-••••••••"
               style={{
                 width: "100%",
                 background: "var(--background)",
