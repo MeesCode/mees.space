@@ -170,7 +170,7 @@ func (h *Handler) Complete(w http.ResponseWriter, r *http.Request) {
 		Messages:  messages,
 		Tools:     []chatTool{updateContentTool},
 		Stream:    true,
-		MaxTokens: 4096,
+		MaxTokens: 8192, // includes the model's reasoning tokens (Gemini thinks before answering)
 	}
 
 	body, err := json.Marshal(apiReq)

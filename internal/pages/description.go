@@ -82,7 +82,7 @@ func contentSnippet(content string) string {
 	return cut
 }
 
-const descriptionModel = "google/gemini-3.8-flash"
+const descriptionModel = "google/gemini-3.5-flash-lite"
 
 const aiChatCompletionsURL = "https://openrouter.ai/api/v1/chat/completions"
 
